@@ -12,15 +12,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.sp
 import fr.joycon.switchctl.Btn
 import fr.joycon.switchctl.ControllerState
@@ -85,15 +93,69 @@ fun ControllerScreen(
     motionOn: Boolean,
     onToggleMotion: () -> Unit,
     onBack: () -> Unit,
+    /** Mode Bluetooth : bouton d'association directe, état et journal. Null pour le pont USB. */
+    bluetooth: BluetoothPanelState? = null,
 ) {
     Column(Modifier.fillMaxSize().background(Color(0xFF0E1116))) {
         StatusBar(link, status, onBack) {
+            if (bluetooth != null) {
+                TextButton(onClick = { bluetooth.showPanel = !bluetooth.showPanel }) {
+                    Text(if (bluetooth.showPanel) "Masquer journal" else "Associer / journal")
+                }
+            }
             TextButton(onClick = onToggleMotion) { Text(if (motionOn) "Mouvement : oui" else "Mouvement : non") }
         }
+        Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
         when (type) {
             ControllerType.PRO -> ProLayout(s)
             ControllerType.LEFT_JOYCON -> JoyConLayout(s, left = true)
             ControllerType.RIGHT_JOYCON -> JoyConLayout(s, left = false)
+        }
+        }
+        if (bluetooth != null && bluetooth.showPanel) {
+            BluetoothPanel(bluetooth, Modifier.align(Alignment.CenterEnd))
+        }
+        }
+    }
+}
+
+/** État du panneau Bluetooth affiché par-dessus l'écran de manette. */
+class BluetoothPanelState(
+    val journal: List<String>,
+    val pairStatus: String,
+    val onAssociate: () -> Unit,
+    val onDiscoverable: () -> Unit,
+) {
+    var showPanel by mutableStateOf(true)
+}
+
+@Composable
+private fun BluetoothPanel(b: BluetoothPanelState, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .fillMaxHeight()
+            .widthIn(max = 330.dp)
+            .background(Color(0xE6141820))
+            .padding(8.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Button(onClick = b.onAssociate, modifier = Modifier.fillMaxWidth()) { Text("Associer à la Switch") }
+        if (b.pairStatus.isNotBlank()) Text(b.pairStatus, color = Color(0xFFFFCC00), fontSize = 12.sp)
+        Text(
+            "Astuce : quand la demande d'association apparaît, n'appuie pas tout de suite. Quitte l'écran « Changer le style/l'ordre » sur la Switch, puis appuie sur « Associer ».",
+            color = Color(0xFFD0D6DC), fontSize = 11.sp,
+        )
+        Text(
+            "Limite : depuis le système 12.0.0, la Switch refuse les appareils qui ne se présentent pas comme une manette (classe Bluetooth). Une appli sans root ne peut pas changer cela.",
+            color = Color(0xFFFF9F0A), fontSize = 11.sp,
+        )
+        TextButton(onClick = b.onDiscoverable) { Text("Rendre le téléphone visible") }
+        Text("Journal", color = Color.White, fontSize = 12.sp)
+        if (b.journal.isEmpty()) Text("Aucun événement.", color = Color.Gray, fontSize = 11.sp)
+        b.journal.takeLast(14).forEach {
+            Text(it, color = Color(0xFFB0B8C1), fontSize = 10.sp, fontFamily = FontFamily.Monospace)
         }
     }
 }

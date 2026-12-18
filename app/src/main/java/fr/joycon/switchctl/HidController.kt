@@ -178,30 +178,312 @@ class HidController(private val context: Context) {
 
     private val bondReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
-            if (intent?.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+            val action = intent?.action ?: return
             val dev: BluetoothDevice? = if (Build.VERSION.SDK_INT >= 33)
                 intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
             else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-            val st = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
-            val name = try { dev?.name ?: dev?.address } catch (_: SecurityException) { "?" }
-            when (st) {
-                BluetoothDevice.BOND_BONDING -> log("Appairage en cours avec $name…")
-                BluetoothDevice.BOND_BONDED -> log("Appairé avec $name.")
-                BluetoothDevice.BOND_NONE -> log("Appairage annulé ou supprimé avec $name.")
+            when (action) {
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> onBondChanged(intent, dev)
+                PairingInfo.ACTION_PAIRING_REQUEST -> onPairingRequest(intent, dev)
+                BluetoothDevice.ACTION_FOUND -> onFound(intent, dev)
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> onDiscoveryFinished()
+                BluetoothAdapter.ACTION_SCAN_MODE_CHANGED -> {
+                    val m = intent.getIntExtra(BluetoothAdapter.EXTRA_SCAN_MODE, -1)
+                    log("Visibilité Bluetooth : " + scanModeText(m))
+                }
+                BluetoothDevice.ACTION_ACL_CONNECTED -> log("Liaison Bluetooth ouverte avec " + label(dev) + remoteClass(dev))
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> log("Liaison Bluetooth fermée avec " + label(dev))
             }
         }
     }
     private var receiverRegistered = false
+
+    private fun ensureReceiver() {
+        if (receiverRegistered) return
+        val f = IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+            addAction(PairingInfo.ACTION_PAIRING_REQUEST)
+            addAction(BluetoothDevice.ACTION_FOUND)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_STARTED)
+            addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+            addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(bondReceiver, f, Context.RECEIVER_EXPORTED)
+            else context.registerReceiver(bondReceiver, f)
+            receiverRegistered = true
+        } catch (e: Exception) {
+            log("Impossible d'écouter les événements Bluetooth : " + e.message)
+        }
+    }
+
+    private fun label(dev: BluetoothDevice?): String {
+        if (dev == null) return "?"
+        val n = try { dev.name } catch (_: SecurityException) { null }
+        val a = try { dev.address } catch (_: SecurityException) { null }
+        return if (n != null) "« $n »" + (a?.let { " ($it)" } ?: "") else (a ?: "?")
+    }
+
+    private fun remoteClass(dev: BluetoothDevice?): String {
+        val c = try { dev?.bluetoothClass?.deviceClass } catch (_: SecurityException) { null } ?: return ""
+        return ", classe " + PairingInfo.classText(c)
+    }
+
+    private fun scanModeText(m: Int) = when (m) {
+        BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE -> "visible par les autres appareils"
+        BluetoothAdapter.SCAN_MODE_CONNECTABLE -> "connectable, mais pas visible"
+        BluetoothAdapter.SCAN_MODE_NONE -> "ni visible ni connectable"
+        else -> "inconnue ($m)"
+    }
+
+    private fun onBondChanged(intent: Intent, dev: BluetoothDevice?) {
+        val st = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, -1)
+        val prev = intent.getIntExtra(BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE, -1)
+        val reason = intent.getIntExtra(PairingInfo.EXTRA_REASON, Int.MIN_VALUE)
+        val unbond = intent.getIntExtra(PairingInfo.EXTRA_UNBOND_REASON, Int.MIN_VALUE)
+        var msg = "Association avec " + label(dev) + " : " + PairingInfo.bondStateText(prev) + " → " + PairingInfo.bondStateText(st)
+        if (reason != Int.MIN_VALUE) msg += ". Raison : " + PairingInfo.unbondReasonText(reason)
+        if (unbond != Int.MIN_VALUE && unbond != reason) msg += ". Raison de suppression : " + PairingInfo.unbondReasonText(unbond)
+        log(msg)
+        val target = pairTarget
+        if (dev == null || target == null || dev.address != target.address) return
+        when (st) {
+            BluetoothDevice.BOND_BONDED -> {
+                pairStatus = "Associé à " + label(dev) + ". Connexion en manette…"
+                main.postDelayed({ connectHid(dev, "après association") }, 600)
+            }
+            BluetoothDevice.BOND_NONE -> if (prev == BluetoothDevice.BOND_BONDING) {
+                val why = when {
+                    reason != Int.MIN_VALUE -> PairingInfo.unbondReasonText(reason)
+                    unbond != Int.MIN_VALUE -> PairingInfo.unbondReasonText(unbond)
+                    else -> "Android n'a pas donné de raison"
+                }
+                pairStatus = "L'association avec la Switch a échoué : $why."
+                setStatus(pairStatus)
+            }
+        }
+    }
+
+    private fun onPairingRequest(intent: Intent, dev: BluetoothDevice?) {
+        val variant = intent.getIntExtra(PairingInfo.EXTRA_PAIRING_VARIANT, -1)
+        val key = intent.getIntExtra(PairingInfo.EXTRA_PAIRING_KEY, Int.MIN_VALUE)
+        var msg = "Demande d'association reçue de " + label(dev) + remoteClass(dev) + " : " + PairingInfo.pairingVariantText(variant)
+        if (key != Int.MIN_VALUE && key != -1 && (variant == 2 || variant == 4)) msg += " (clé %06d)".format(key)
+        log(msg)
+        if (pairTarget == null && dev != null) pairTarget = dev
+        pairStatus = "Demande d'association de " + label(dev) + ". Astuce : quitte « Changer le style/l'ordre » sur la Switch avant d'appuyer sur « Associer »."
+    }
+
+    private fun onFound(intent: Intent, dev: BluetoothDevice?) {
+        if (dev == null) return
+        val n = try { dev.name ?: intent.getStringExtra(BluetoothDevice.EXTRA_NAME) } catch (_: SecurityException) { null }
+        val rssi = intent.getShortExtra(BluetoothDevice.EXTRA_RSSI, Short.MIN_VALUE)
+        log("Appareil trouvé : " + (n?.let { "« $it » " } ?: "(sans nom) ") + (try { dev.address } catch (_: SecurityException) { "" }) +
+            remoteClass(dev) + if (rssi != Short.MIN_VALUE) ", signal $rssi dBm" else "")
+        if (!discovering || !PairingInfo.looksLikeSwitch(n)) return
+        discovering = false
+        try { adapter?.cancelDiscovery() } catch (_: Exception) {}
+        pairTarget = dev
+        bondOrConnect(dev)
+    }
+
+    private fun onDiscoveryFinished() {
+        if (!discovering) return
+        discovering = false
+        log("Recherche terminée : aucune Switch trouvée.")
+        pairStatus = "Aucune Switch trouvée. Vérifie que la Switch est sur « Changer le style/l'ordre » et relance « Associer à la Switch ». " +
+            "Si la Switch t'a déjà proposé de t'associer, suis plutôt la demande affichée par Android."
+        setStatus(pairStatus)
+    }
+
+    // ---------------------------------------------------------------- association directe
+
+    /** Appareil Switch visé par l'association en cours. */
+    private var pairTarget: BluetoothDevice? = null
+    private var discovering = false
+    var pairStatus by mutableStateOf(""); private set
+
+    fun hasScanPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 31) android.Manifest.permission.BLUETOOTH_SCAN else android.Manifest.permission.ACCESS_FINE_LOCATION
+        return context.checkSelfPermission(perm) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Autorisations nécessaires pour l'association directe (connexion + recherche). */
+    fun pairingPermissions(): Array<String> {
+        val l = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 31) { l += android.Manifest.permission.BLUETOOTH_CONNECT; l += android.Manifest.permission.BLUETOOTH_SCAN }
+        else l += android.Manifest.permission.ACCESS_FINE_LOCATION
+        return l.filter { context.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }.toTypedArray()
+    }
+
+    /** Classe Bluetooth locale. BluetoothAdapter.getBluetoothClass() est une API cachée : lecture par réflexion, peut échouer. */
+    private fun localDeviceClass(): Int? = try {
+        val bc = adapter?.javaClass?.getMethod("getBluetoothClass")?.invoke(adapter) as? android.bluetooth.BluetoothClass
+        bc?.deviceClass
+    } catch (_: Exception) { null }
+
+    /** Journalise ce que le téléphone annonce lui-même en Bluetooth (classe, visibilité). */
+    fun logLocalBluetoothState() {
+        val a = adapter ?: return
+        try {
+            val cod: Int? = localDeviceClass()
+            log("Téléphone : nom « " + (a.name ?: "?") + " », classe Bluetooth " +
+                (cod?.let { PairingInfo.classText(it) } ?: "inconnue") + ", " + scanModeText(a.scanMode))
+            if (cod != null && cod != PairingInfo.GAMEPAD_CLASS) {
+                log("La Switch (système 12.0.0 et plus) n'accepte que la classe 0x002508 (manette). Une appli sans root ne peut pas changer la classe du téléphone.")
+            }
+        } catch (e: SecurityException) {
+            log("Impossible de lire l'état Bluetooth : autorisation manquante.")
+        }
+        val bonded = bondedDevices()
+        log("Appareils déjà associés : " + if (bonded.isEmpty()) "aucun" else bonded.joinToString { label(it) })
+    }
+
+    /** Durée de visibilité accordée par Android (0 = refusée), ou null si pas encore demandée. */
+    var discoverableResult: Int? = null
+
+    fun isDiscoverable(): Boolean = try { adapter?.scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE } catch (_: SecurityException) { false }
+
+    /**
+     * Tente l'association directe avec la Switch :
+     * profil HID enregistré → Switch déjà associée ? connexion : recherche → createBond → connexion HID.
+     */
+    fun associateWithSwitch() {
+        ensureReceiver()
+        val a = adapter
+        if (a == null || !isBluetoothOn()) {
+            pairStatus = "Le Bluetooth est désactivé. Active-le puis réessaie."
+            log(pairStatus); return
+        }
+        if (!hasConnectPermission()) {
+            pairStatus = "Autorisation Bluetooth manquante."
+            log(pairStatus); return
+        }
+        log("── « Associer à la Switch » ──")
+        logLocalBluetoothState()
+        discoverableResult?.let { if (it <= 0) log("Visibilité refusée dans la demande d'Android.") else log("Visibilité accordée pour $it s.") }
+        if (!registered) {
+            log("Profil HID pas encore enregistré : enregistrement demandé.")
+            pendingAssociate = true
+            associateWaitStarted = System.currentTimeMillis()
+            main.postDelayed({ checkPendingAssociate() }, 8000)
+            if (proxy == null) { pendingType = activeType ?: ControllerType.PRO; checkSupport() }
+            else register(activeType ?: ControllerType.PRO)
+            pairStatus = "Préparation du profil manette…"
+            return
+        }
+        continueAssociate()
+    }
+
+    private var pendingAssociate = false
+    private var associateWaitStarted = 0L
+
+    private fun checkPendingAssociate() {
+        if (!pendingAssociate || registered) return
+        if (support == HidSupport.UNSUPPORTED) {
+            pendingAssociate = false
+            pairStatus = "Le profil Bluetooth « HID Device » n'est pas disponible : impossible de se présenter comme manette."
+            log(pairStatus)
+            return
+        }
+        if (!isBluetoothOn()) {
+            pendingAssociate = false
+            pairStatus = "Le Bluetooth n'est pas actif. Active-le, puis réessaie « Associer à la Switch »."
+            log(pairStatus)
+            return
+        }
+        if (System.currentTimeMillis() - associateWaitStarted > 30000) {
+            pendingAssociate = false
+            pairStatus = "Le profil manette ne s'est pas enregistré après 30 s. Reviens au menu et relance la manette."
+            log(pairStatus)
+            return
+        }
+        main.postDelayed({ checkPendingAssociate() }, 4000)
+    }
+
+    private fun continueAssociate() {
+        val bondedSwitch = bondedDevices().firstOrNull { d -> try { PairingInfo.looksLikeSwitch(d.name) } catch (_: SecurityException) { false } }
+        if (bondedSwitch != null) {
+            pairTarget = bondedSwitch
+            log("La Switch est déjà associée : " + label(bondedSwitch))
+            connectHid(bondedSwitch, "déjà associée")
+            return
+        }
+        if (!hasScanPermission()) {
+            pairStatus = "Autorisation de recherche Bluetooth manquante."
+            log(pairStatus); return
+        }
+        startScan()
+    }
+
+    private fun startScan() {
+        val a = adapter ?: return
+        try {
+            if (a.isDiscovering) a.cancelDiscovery()
+            discovering = true
+            val ok = a.startDiscovery()
+            log(if (ok) "Recherche de la Switch en cours (environ 12 s)… Laisse la Switch sur « Changer le style/l'ordre »."
+                else "Le téléphone a refusé de lancer la recherche Bluetooth.")
+            pairStatus = if (ok) "Recherche de la Switch…" else "Recherche Bluetooth impossible."
+            setStatus(pairStatus)
+            if (!ok) discovering = false
+        } catch (e: SecurityException) {
+            discovering = false
+            pairStatus = "Autorisation de recherche Bluetooth refusée."
+            log(pairStatus)
+        } catch (e: Exception) {
+            discovering = false
+            pairStatus = "Recherche impossible : " + (e.message ?: "erreur")
+            log(pairStatus)
+        }
+    }
+
+    private fun bondOrConnect(dev: BluetoothDevice) {
+        val st = try { dev.bondState } catch (_: SecurityException) { BluetoothDevice.BOND_NONE }
+        log("Switch trouvée : " + label(dev) + ", " + PairingInfo.bondStateText(st))
+        when (st) {
+            BluetoothDevice.BOND_BONDED -> connectHid(dev, "déjà associée")
+            BluetoothDevice.BOND_BONDING -> { pairStatus = "Association déjà en cours avec la Switch…"; setStatus(pairStatus) }
+            else -> {
+                try {
+                    val ok = dev.createBond()
+                    log("Demande d'association (createBond) vers " + label(dev) + if (ok) " : lancée." else " : refusée par le téléphone.")
+                    pairStatus = if (ok) "Association avec la Switch lancée. Si Android affiche une demande, lis l'astuce ci-dessous."
+                        else "Le téléphone a refusé de lancer l'association."
+                    setStatus(pairStatus)
+                } catch (e: Exception) {
+                    pairStatus = "Association impossible : " + (e.message ?: "erreur")
+                    log(pairStatus)
+                }
+            }
+        }
+    }
+
+    private fun connectHid(dev: BluetoothDevice, why: String) {
+        val p = proxy
+        if (p == null || !registered) {
+            pairStatus = "Profil manette non enregistré : impossible de se connecter."
+            log(pairStatus); return
+        }
+        try {
+            val ok = p.connect(dev)
+            log("Connexion manette (HID) vers " + label(dev) + " ($why)" + if (ok) " : demandée." else " : refusée par le téléphone.")
+            pairStatus = if (ok) "Connexion à " + label(dev) + "…" else "Connexion refusée par le téléphone."
+            setStatus(pairStatus)
+        } catch (e: Exception) {
+            pairStatus = "Connexion impossible : " + (e.message ?: "erreur")
+            log(pairStatus)
+        }
+    }
 
     /** Démarre l'émulation du type choisi. */
     fun start(type: ControllerType) {
         lastError = null
         activeType = type
         state.releaseAll()
-        if (!receiverRegistered) {
-            context.registerReceiver(bondReceiver, IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED))
-            receiverRegistered = true
-        }
+        ensureReceiver()
         val p = proxy
         if (p == null) {
             pendingType = type
@@ -280,6 +562,7 @@ class HidController(private val context: Context) {
                         ". Sur la Switch : Manettes → « Changer le style/l'ordre »."
                     log("Enregistré comme manette HID.")
                     if (pluggedDevice != null) log("Appareil déjà branché : " + safeName(pluggedDevice))
+                    if (pendingAssociate) { pendingAssociate = false; continueAssociate() }
                 } else {
                     stopSender()
                     if (link != LinkState.IDLE) {
@@ -300,7 +583,8 @@ class HidController(private val context: Context) {
                         hostName = device?.let { safeName(it) }
                         link = LinkState.CONNECTED
                         statusText = "Connecté à " + (hostName ?: "la console") + "."
-                        log("Connecté à " + (hostName ?: "?"))
+                        log("Connecté à " + (hostName ?: "?") + (device?.let { remoteClass(it) } ?: ""))
+                    pairStatus = "Connecté à " + (hostName ?: "la console") + "."
                         startSender()
                     }
                     BluetoothProfile.STATE_CONNECTING -> { statusText = "Connexion en cours…"; log("Connexion en cours…") }

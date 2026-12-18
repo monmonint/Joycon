@@ -113,3 +113,23 @@ Les projets [touchgadget/usbnswa](https://github.com/touchgadget/usbnswa),
 « page web / réseau → manette USB » ; aucun de leur code n'est repris. [d0vere/SwitchNet](https://github.com/d0vere/SwitchNet)
 (AGPL-3.0) a seulement été regardé pour ses fonctionnalités, aucun code repris. La page de flash utilise
 ESP Web Tools (Apache-2.0), chargé depuis unpkg.
+
+## Nouveau en 1.2.0 : association Bluetooth directe
+
+Sur l'écran de manette du mode Bluetooth, le bouton **Associer à la Switch** :
+1. vérifie que le profil HID est enregistré (et l'enregistre sinon) ;
+2. demande de rendre le téléphone visible si besoin ;
+3. si une Switch (« Nintendo Switch ») est déjà associée, tente BluetoothHidDevice.connect ;
+4. sinon cherche la Switch (autorisation BLUETOOTH_SCAN), lance createBond, puis connect une fois associée.
+
+Le journal, visible sur l'écran de manette, note la demande d'association (ACTION_PAIRING_REQUEST et son type),
+chaque changement d'association, la raison d'échec quand Android la fournit (EXTRA_REASON / EXTRA_UNBOND_REASON,
+valeurs cachées lues par leur nom), les appareils trouvés avec leur classe, et la classe Bluetooth du téléphone
+quand le système la laisse lire.
+
+Astuce documentée par JoyCon Droid : quand la demande d'association apparaît, ne pas appuyer tout de suite,
+quitter « Changer le style/l'ordre » sur la Switch, puis appuyer sur « Associer ».
+
+Cela ne contourne pas le filtre de classe Bluetooth de la Switch (système 12.0.0 et plus, classe attendue 0x002508).
+Aucune méthode documentée et sans root n'a été trouvée pour changer la classe d'un téléphone. Les contournements
+connus pour un téléphone non rooté passent par un autre appareil rooté ou un ordinateur Linux, donc par un intermédiaire.

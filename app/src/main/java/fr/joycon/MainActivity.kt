@@ -61,6 +61,7 @@ import fr.joycon.switchctl.HidSupport
 import fr.joycon.switchctl.LinkState
 import fr.joycon.switchctl.MotionSource
 import fr.joycon.ui.AboutScreen
+import fr.joycon.ui.BluetoothPanelState
 import fr.joycon.ui.ControllerScreen
 import fr.joycon.ui.UpdateBanner
 import fr.joycon.ui.UpdateDialogs
@@ -122,8 +123,54 @@ fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, bridge
     var pendingStart by remember { mutableStateOf<ControllerType?>(null) }
     var askDiscoverable by remember { mutableStateOf(false) }
     var bridgeMode by remember { mutableStateOf(false) }
+    var pendingAssociate by remember { mutableStateOf(false) }
+    var associateAfterVisible by remember { mutableStateOf(false) }
 
-    val discoverableLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+    val discoverableLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        hid.discoverableResult = res.resultCode
+        if (associateAfterVisible) {
+            associateAfterVisible = false
+            hid.associateWithSwitch()
+        }
+    }
+
+    // Défini plus bas ; le lanceur d'autorisations ci-dessous le rappelle.
+    var associate: () -> Unit = {}
+
+    val scanPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        hid.checkSupport()
+        if (pendingAssociate) {
+            pendingAssociate = false
+            if (res.values.all { it }) associate()
+            else hid.log("Autorisation de recherche Bluetooth refusée : l'appli ne peut pas chercher la Switch. La demande d'association venant de la Switch reste journalisée.")
+        }
+    }
+
+
+    fun requestVisible(thenAssociate: Boolean) {
+        associateAfterVisible = thenAssociate
+        try {
+            discoverableLauncher.launch(
+                Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300),
+            )
+        } catch (_: Exception) {
+            hid.log("Impossible de demander la visibilité Bluetooth.")
+            if (thenAssociate) { associateAfterVisible = false; hid.associateWithSwitch() }
+        }
+    }
+
+    /** Bouton « Associer à la Switch » : rend le téléphone visible si besoin, puis lance l'association. */
+    associate = {
+        val missing = hid.pairingPermissions()
+        if (missing.isNotEmpty()) {
+            pendingAssociate = true
+            scanPermLauncher.launch(missing)
+        } else if (!hid.isDiscoverable()) {
+            requestVisible(thenAssociate = true)
+        } else {
+            hid.associateWithSwitch()
+        }
+    }
 
     val bridgePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.all { it }) {
@@ -155,6 +202,7 @@ fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, bridge
         pendingStart = null
         if (granted && t != null) {
             hid.start(t); playing = t; askDiscoverable = true
+            hid.logLocalBluetoothState()
         } else if (!granted) {
             hid.log("Autorisation Bluetooth refusée.")
         }
@@ -171,6 +219,7 @@ fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, bridge
             permissionLauncher.launch(missing.toTypedArray())
         } else {
             hid.start(t); playing = t; askDiscoverable = true
+            hid.logLocalBluetoothState()
         }
     }
 
@@ -236,6 +285,12 @@ fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, bridge
             motionOn = motionOn,
             onToggleMotion = { motionOn = !motionOn },
             onBack = { hid.stop(); playing = null },
+            bluetooth = BluetoothPanelState(
+                journal = hid.journal,
+                pairStatus = hid.pairStatus,
+                onAssociate = { associate() },
+                onDiscoverable = { requestVisible(thenAssociate = false) },
+            ),
         )
         return
     }
@@ -284,34 +339,10 @@ fun HomeScreen(hid: HidController, bridge: BridgeClient, onStart: (ControllerTyp
     var renameMsg by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        CardBox("Mode « Pont USB » (recommandé)") {
-            Text(
-                "Une petite carte ESP32-S3, branchée en USB sur la Switch, se fait passer pour une manette Pro filaire. " +
-                    "Le téléphone lui envoie les commandes par Wi-Fi. Ce mode ne passe pas par le Bluetooth, donc il ne dépend ni du filtre Bluetooth de la Switch ni du profil HID du téléphone.",
-                color = Color(0xFFD0D6DC), fontSize = 14.sp,
-            )
-            Text(
-                "1. Branche le pont sur la Switch (dock, ou port USB-C avec un adaptateur USB-C → USB-A).\n" +
-                    "2. Sur la Switch : Paramètres → « Manettes et capteurs » → active « Communication filaire de la manette Pro ».\n" +
-                    "3. Active le Wi-Fi du téléphone, puis appuie sur le bouton ci-dessous et accepte de rejoindre le réseau « Joycon-Pont ».\n" +
-                    "Mot de passe du réseau, si Android le demande : joyconpont. Si le téléphone dit que ce réseau n'a pas Internet, reste connecté.",
-                color = Color(0xFFB0B8C1), fontSize = 13.sp,
-            )
-            Button(onClick = onStartBridge) { Text("Jouer avec le pont USB") }
-            if (bridge.bridgeState == BridgeState.ERROR) Text(bridge.statusText, color = Color(0xFFFF453A), fontSize = 13.sp)
-            Text(
-                "Secours : connecte le téléphone au Wi-Fi « Joycon-Pont » dans les réglages, puis ouvre http://192.168.4.1 dans le navigateur. Une manette tactile s'affiche (sans mouvements).",
-                color = Color.Gray, fontSize = 12.sp,
-            )
-        }
+        BluetoothStartCard(hid, onStart)
+        BluetoothAssociateInfo()
 
         // Compatibilité
-        CardBox("Mode Bluetooth direct (sans accessoire)") {
-            Text(
-                "Le téléphone se fait passer lui-même pour une manette Bluetooth. Sur une Switch à jour, la console peut refuser, car elle filtre les appareils qui ne se présentent pas comme une manette.",
-                color = Color(0xFFB0B8C1), fontSize = 13.sp,
-            )
-        }
         CardBox("Compatibilité du téléphone") {
             val (txt, col) = when (hid.support) {
                 HidSupport.SUPPORTED -> "✔ Ce téléphone propose le profil Bluetooth « HID Device » : il peut se faire passer pour une manette." to Color(0xFF4CD964)
@@ -342,18 +373,6 @@ fun HomeScreen(hid: HidController, bridge: BridgeClient, onStart: (ControllerTyp
                     }) { Text("Ouvrir les réglages") }
                 }
             }
-        }
-
-        CardBox("Choisir la manette") {
-            Text("Le téléphone devient la manette choisie. Tiens-le à l'horizontale.", color = Color(0xFFB0B8C1), fontSize = 13.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(modifier = Modifier.weight(1f), onClick = { onStart(ControllerType.LEFT_JOYCON) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00A5C8))) { Text("Joy-Con\ngauche") }
-                Button(modifier = Modifier.weight(1f), onClick = { onStart(ControllerType.PRO) }) { Text("Manette\nPro") }
-                Button(modifier = Modifier.weight(1f), onClick = { onStart(ControllerType.RIGHT_JOYCON) },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE03C4A))) { Text("Joy-Con\ndroit") }
-            }
-            if (hid.link != LinkState.IDLE) Text("État : " + hid.statusText, color = Color(0xFFFFCC00))
         }
 
         CardBox("Connexion à la Switch") {
@@ -424,6 +443,27 @@ fun HomeScreen(hid: HidController, bridge: BridgeClient, onStart: (ControllerTyp
             if (hid.journal.isEmpty()) Text("Aucun événement.", color = Color.Gray)
             hid.journal.takeLast(40).forEach { Text(it, color = Color(0xFFB0B8C1), fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
         }
+        CardBox("Mode « Pont USB » (filaire, avec une carte ESP32-S3)") {
+            Text(
+                "Une petite carte ESP32-S3, branchée en USB sur la Switch, se fait passer pour une manette Pro filaire. " +
+                    "Le téléphone lui envoie les commandes par Wi-Fi. Ce mode ne passe pas par le Bluetooth, donc il ne dépend ni du filtre Bluetooth de la Switch ni du profil HID du téléphone.",
+                color = Color(0xFFD0D6DC), fontSize = 14.sp,
+            )
+            Text(
+                "1. Branche le pont sur la Switch (dock, ou port USB-C avec un adaptateur USB-C → USB-A).\n" +
+                    "2. Sur la Switch : Paramètres → « Manettes et capteurs » → active « Communication filaire de la manette Pro ».\n" +
+                    "3. Active le Wi-Fi du téléphone, puis appuie sur le bouton ci-dessous et accepte de rejoindre le réseau « Joycon-Pont ».\n" +
+                    "Mot de passe du réseau, si Android le demande : joyconpont. Si le téléphone dit que ce réseau n'a pas Internet, reste connecté.",
+                color = Color(0xFFB0B8C1), fontSize = 13.sp,
+            )
+            Button(onClick = onStartBridge) { Text("Jouer avec le pont USB") }
+            if (bridge.bridgeState == BridgeState.ERROR) Text(bridge.statusText, color = Color(0xFFFF453A), fontSize = 13.sp)
+            Text(
+                "Secours : connecte le téléphone au Wi-Fi « Joycon-Pont » dans les réglages, puis ouvre http://192.168.4.1 dans le navigateur. Une manette tactile s'affiche (sans mouvements).",
+                color = Color.Gray, fontSize = 12.sp,
+            )
+        }
+
         Spacer(Modifier.height(16.dp))
     }
 }
@@ -472,11 +512,50 @@ fun HelpScreen() {
             Text(
                 "• Vérifie que l'accueil indique que le profil HID Device est disponible.\n" +
                     "• Vérifie que le téléphone est visible (bouton « Rendre visible »).\n" +
-                    "• Reste sur l'écran « Changer le style/l'ordre » de la Switch pendant la connexion.\n" +
+                    "• Sur l'écran de manette, appuie sur « Associer à la Switch » et lis le journal.\n" +
+                    "• Si une demande d'association apparaît, n'appuie pas tout de suite : quitte « Changer le style/l'ordre » sur la Switch, puis appuie sur « Associer ».\n" +
                     "• Essaie de renommer le Bluetooth en « Pro Controller ».\n" +
                     "• Regarde le journal de l'accueil : il indique si la console s'est connectée puis déconnectée.",
                 color = Color(0xFFD0D6DC),
             )
         }
+    }
+}
+
+@Composable
+private fun BluetoothStartCard(hid: HidController, onStart: (ControllerType) -> Unit) {
+    CardBox("Mode Bluetooth direct (sans accessoire)") {
+        Text(
+            "Le téléphone se fait passer lui-même pour une manette Bluetooth et s'associe directement à la Switch. " +
+                "Choisis la manette : l'écran de manette s'ouvre avec le bouton « Associer à la Switch » et le journal.",
+            color = Color(0xFFD0D6DC), fontSize = 14.sp,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(modifier = Modifier.weight(1f), onClick = { onStart(ControllerType.LEFT_JOYCON) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00A5C8))) { Text("Joy-Con\ngauche") }
+            Button(modifier = Modifier.weight(1f), onClick = { onStart(ControllerType.PRO) }) { Text("Manette\nPro") }
+            Button(modifier = Modifier.weight(1f), onClick = { onStart(ControllerType.RIGHT_JOYCON) },
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE03C4A))) { Text("Joy-Con\ndroit") }
+        }
+        if (hid.link != LinkState.IDLE) Text("État : " + hid.statusText, color = Color(0xFFFFCC00))
+        Text(
+            "Limite : depuis le système 12.0.0, la Switch vérifie que l'appareil se présente comme une manette (classe Bluetooth 0x002508). " +
+                "Un téléphone se présente comme un téléphone, et une appli ne peut pas changer cela sans root. L'association peut donc être refusée par la console.",
+            color = Color(0xFFFFCC00), fontSize = 13.sp,
+        )
+    }
+}
+
+@Composable
+private fun BluetoothAssociateInfo() {
+    CardBox("Associer à la Switch en Bluetooth") {
+        Text(
+            "1. Choisis une manette ci-dessus et accepte de rendre le téléphone visible.\n" +
+                "2. Sur la Switch : menu HOME → « Manettes » → « Changer le style/l'ordre ».\n" +
+                "3. Sur l'écran de manette, appuie sur « Associer à la Switch ». L'appli cherche la Switch, lance l'association, puis tente la connexion.\n" +
+                "4. Si Android affiche une demande d'association, n'appuie pas tout de suite : quitte l'écran « Changer le style/l'ordre » sur la Switch, puis appuie sur « Associer ».\n" +
+                "5. Le journal, sur l'écran de manette et en bas de l'accueil, indique chaque étape et la raison d'un échec si Android la donne.",
+            color = Color(0xFFD0D6DC), fontSize = 14.sp,
+        )
     }
 }
