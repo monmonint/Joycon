@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Joy-Con gauche -->
+    <path android:fillColor="#FF00C3E3"
+        android:pathData="M40,30 L46,30 L46,78 L40,78 A14,14 0 0 1 26,64 L26,44 A14,14 0 0 1 40,30 Z" />
+    <path android:fillColor="#FF0E1116" android:pathData="M35,45 a5,5 0 1 0 0.1,0 Z" />
+    <path android:fillColor="#FF0E1116" android:pathData="M33,60 h7 v2.5 h-7 Z M35.2,57.8 h2.5 v7 h-2.5 Z" />
+    <!-- Joy-Con droit -->
+    <path android:fillColor="#FFFF4554"
+        android:pathData="M62,30 L68,30 A14,14 0 0 1 82,44 L82,64 A14,14 0 0 1 68,78 L62,78 Z" />
+    <path android:fillColor="#FF0E1116" android:pathData="M72,39 a3,3 0 1 0 0.1,0 Z M72,49 a3,3 0 1 0 0.1,0 Z M67,44 a3,3 0 1 0 0.1,0 Z M77,44 a3,3 0 1 0 0.1,0 Z" />
+    <path android:fillColor="#FF0E1116" android:pathData="M72,60 a5,5 0 1 0 0.1,0 Z" />
+</vector>
