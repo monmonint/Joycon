@@ -65,3 +65,51 @@ Aucun code de JoyCon Droid ni de joycontrol (GPL-3.0) n'est repris. La mise à j
 fonctionnement de l'application Ampli Étalon du même auteur.
 
 Nintendo, Nintendo Switch et Joy-Con sont des marques de Nintendo. Cette application n'est pas affiliée à Nintendo.
+
+
+## Nouveau en 1.1.0 : mode « Pont USB »
+
+Le mode Bluetooth ci-dessus reste disponible, mais sur une Switch à jour il peut être refusé (filtre Bluetooth,
+voir « Limites connues »). Le mode **Pont USB** contourne ce problème : une petite carte **ESP32-S3** est branchée
+en USB sur la Switch et se présente comme une **manette Pro filaire** (USB, identifiants 057E:2009). Le téléphone
+envoie les boutons, les sticks et les mouvements à la carte par Wi-Fi. La carte crée son propre réseau Wi-Fi
+« Joycon-Pont », donc aucune box internet n'est nécessaire. Comme la liaison avec la Switch est USB, ce mode ne
+dépend ni de la version système de la Switch, ni du profil Bluetooth HID du téléphone. Il ne demande ni root,
+ni Shizuku, ni modification de la Switch.
+
+**Ce mode n'a pas encore été testé sur une vraie carte ni sur une vraie Switch.**
+
+### Matériel
+
+- Une carte **ESP32-S3 avec USB natif**, par exemple **Espressif ESP32-S3-DevKitC-1** (version N8R8 ou N16R8).
+  Elle a deux prises USB-C : **USB** (native, utilisée vers la Switch) et **COM/UART** (utilisée pour installer le firmware).
+  Au moins 4 Mo de flash. Une carte ESP32 « classique » ou une carte S3 dont la seule prise passe par une puce
+  CH340/CP2102 ne convient pas.
+- Un câble USB-C **données** entre le PC et la prise COM pour l'installation.
+- Sur le dock : un câble USB-A mâle → USB-C (ou la carte branchée via un adaptateur) sur un port USB du dock.
+  En mode portable : un adaptateur **USB-C mâle → USB-A femelle (OTG)**, plus le câble vers la prise USB de la carte.
+- Sur la Switch : Paramètres de la console → **Manettes et capteurs** → **Communication filaire de la manette Pro** activée.
+
+### Installer le firmware
+
+Voir firmware/flash/index.html et la page de flash indiquée dans la release. Le fichier
+Joycon-Pont-USB-ESP32S3.bin s'écrit à l'adresse 0x0. Compilation : pio run dans firmware/pont-usb
+(PlatformIO, carte esp32-s3-devkitc-1, USB TinyUSB OTG grâce à ARDUINO_USB_MODE=0).
+
+### Protocole réseau
+
+Paquet UDP (port 4242) ou POST HTTP /in, petit-boutiste : J C, version 1, drapeaux (bit 0 = mouvements présents),
+boutons uint32, sticks lx ly rx ry int16 (-32767..32767, y vers le haut), puis si mouvements ax ay az int16 (mg) et
+gx gy gz int16 (0,1 °/s). Réponse J S, version, USB branché, manette initialisée. Sans paquet pendant 1 s, le pont
+relâche tout. Page de secours : http://192.168.4.1 (boutons et sticks, sans mouvements).
+
+### Origine du firmware
+
+Code du pont écrit pour ce projet. Le comportement USB de la manette Pro filaire a été étudié à partir de
+[GP2040-CE](https://github.com/OpenStickCommunity/GP2040-CE) (MIT) et de la documentation dekuNukem, sans copie de code.
+Les projets [touchgadget/usbnswa](https://github.com/touchgadget/usbnswa),
+[controllercustom/tgpadns](https://github.com/controllercustom/tgpadns) et
+[david-bowiegxw/omni-webpad](https://github.com/david-bowiegxw/omni-webpad) (MIT) ont été consultés pour l'idée
+« page web / réseau → manette USB » ; aucun de leur code n'est repris. [d0vere/SwitchNet](https://github.com/d0vere/SwitchNet)
+(AGPL-3.0) a seulement été regardé pour ses fonctionnalités, aucun code repris. La page de flash utilise
+ESP Web Tools (Apache-2.0), chargé depuis unpkg.

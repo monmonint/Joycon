@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import fr.joycon.bridge.BridgeClient
+import fr.joycon.bridge.BridgeState
 import fr.joycon.switchctl.ControllerType
 import fr.joycon.switchctl.HidController
 import fr.joycon.switchctl.HidSupport
@@ -68,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var hid: HidController
     private lateinit var motion: MotionSource
     private lateinit var updates: UpdateManager
+    private lateinit var bridge: BridgeClient
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -75,10 +78,11 @@ class MainActivity : ComponentActivity() {
         hid = HidController(applicationContext)
         motion = MotionSource(applicationContext, hid.state)
         updates = UpdateManager(applicationContext)
+        bridge = BridgeClient(applicationContext, hid.state)
         updates.check(manual = false)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF00A5C8), secondary = Color(0xFFFF6B76))) {
-                App(hid, motion, updates, onScreen = { playing -> setPlaying(playing) })
+                App(hid, motion, updates, bridge, onScreen = { playing -> setPlaying(playing) })
             }
         }
     }
@@ -103,21 +107,46 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         motion.stop()
         hid.release()
+        bridge.disconnect()
     }
 }
 
 private enum class Tab { HOME, HELP, ABOUT }
 
 @Composable
-fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, onScreen: (Boolean) -> Unit) {
+fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, bridge: BridgeClient, onScreen: (Boolean) -> Unit) {
     val ctx = LocalContext.current
     var playing by remember { mutableStateOf<ControllerType?>(null) }
     var tab by remember { mutableStateOf(Tab.HOME) }
     var motionOn by remember { mutableStateOf(true) }
     var pendingStart by remember { mutableStateOf<ControllerType?>(null) }
     var askDiscoverable by remember { mutableStateOf(false) }
+    var bridgeMode by remember { mutableStateOf(false) }
 
     val discoverableLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { }
+
+    val bridgePermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.values.all { it }) {
+            bridgeMode = true
+            hid.state.releaseAll()
+            playing = ControllerType.PRO
+            bridge.connect()
+        } else {
+            bridge.fail("Autorisation Wi-Fi refusée : elle est nécessaire pour rejoindre le réseau « Joycon-Pont ». Tu peux aussi utiliser la page de secours http://192.168.4.1.")
+        }
+    }
+
+    fun startBridge() {
+        val perm = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
+        if (ctx.checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) {
+            bridgePermLauncher.launch(arrayOf(perm))
+        } else {
+            bridgeMode = true
+            hid.state.releaseAll()
+            playing = ControllerType.PRO
+            bridge.connect()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         val granted = res.values.all { it }
@@ -145,7 +174,7 @@ fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, onScre
         }
     }
 
-    LaunchedEffect(playing) {
+    LaunchedEffect(playing, bridgeMode) {
         onScreen(playing != null)
         if (playing != null && motionOn) motion.start() else motion.stop()
     }
@@ -179,6 +208,25 @@ fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, onScre
     }
 
     val p = playing
+    if (p != null && bridgeMode) {
+        val bl = when (bridge.bridgeState) {
+            BridgeState.LINKED -> if (bridge.usbReady) LinkState.CONNECTED else LinkState.WAITING
+            BridgeState.ERROR -> LinkState.ERROR
+            BridgeState.OFF -> LinkState.IDLE
+            else -> LinkState.WAITING
+        }
+        bridge.motionEnabled = motionOn
+        ControllerScreen(
+            type = ControllerType.PRO,
+            s = hid.state,
+            link = bl,
+            status = "Pont USB · " + bridge.statusText,
+            motionOn = motionOn,
+            onToggleMotion = { motionOn = !motionOn },
+            onBack = { bridge.disconnect(); bridgeMode = false; playing = null; hid.state.releaseAll() },
+        )
+        return
+    }
     if (p != null) {
         ControllerScreen(
             type = p,
@@ -205,7 +253,7 @@ fun App(hid: HidController, motion: MotionSource, updates: UpdateManager, onScre
         UpdateBanner(updates)
         UpdateDialogs(updates)
         when (tab) {
-            Tab.HOME -> HomeScreen(hid, onStart = { startPlaying(it) }, onDiscoverable = {
+            Tab.HOME -> HomeScreen(hid, bridge, onStart = { startPlaying(it) }, onStartBridge = { startBridge() }, onDiscoverable = {
                 try {
                     discoverableLauncher.launch(
                         Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300),
@@ -229,14 +277,41 @@ private fun CardBox(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun HomeScreen(hid: HidController, onStart: (ControllerType) -> Unit, onDiscoverable: () -> Unit) {
+fun HomeScreen(hid: HidController, bridge: BridgeClient, onStart: (ControllerType) -> Unit, onStartBridge: () -> Unit, onDiscoverable: () -> Unit) {
     val ctx = LocalContext.current
     var showDevices by remember { mutableStateOf(false) }
     var macField by remember { mutableStateOf(hid.manualMac() ?: "") }
     var renameMsg by remember { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        CardBox("Mode « Pont USB » (recommandé)") {
+            Text(
+                "Une petite carte ESP32-S3, branchée en USB sur la Switch, se fait passer pour une manette Pro filaire. " +
+                    "Le téléphone lui envoie les commandes par Wi-Fi. Ce mode ne passe pas par le Bluetooth, donc il ne dépend ni du filtre Bluetooth de la Switch ni du profil HID du téléphone.",
+                color = Color(0xFFD0D6DC), fontSize = 14.sp,
+            )
+            Text(
+                "1. Branche le pont sur la Switch (dock, ou port USB-C avec un adaptateur USB-C → USB-A).\n" +
+                    "2. Sur la Switch : Paramètres → « Manettes et capteurs » → active « Communication filaire de la manette Pro ».\n" +
+                    "3. Active le Wi-Fi du téléphone, puis appuie sur le bouton ci-dessous et accepte de rejoindre le réseau « Joycon-Pont ».\n" +
+                    "Mot de passe du réseau, si Android le demande : joyconpont. Si le téléphone dit que ce réseau n'a pas Internet, reste connecté.",
+                color = Color(0xFFB0B8C1), fontSize = 13.sp,
+            )
+            Button(onClick = onStartBridge) { Text("Jouer avec le pont USB") }
+            if (bridge.bridgeState == BridgeState.ERROR) Text(bridge.statusText, color = Color(0xFFFF453A), fontSize = 13.sp)
+            Text(
+                "Secours : connecte le téléphone au Wi-Fi « Joycon-Pont » dans les réglages, puis ouvre http://192.168.4.1 dans le navigateur. Une manette tactile s'affiche (sans mouvements).",
+                color = Color.Gray, fontSize = 12.sp,
+            )
+        }
+
         // Compatibilité
+        CardBox("Mode Bluetooth direct (sans accessoire)") {
+            Text(
+                "Le téléphone se fait passer lui-même pour une manette Bluetooth. Sur une Switch à jour, la console peut refuser, car elle filtre les appareils qui ne se présentent pas comme une manette.",
+                color = Color(0xFFB0B8C1), fontSize = 13.sp,
+            )
+        }
         CardBox("Compatibilité du téléphone") {
             val (txt, col) = when (hid.support) {
                 HidSupport.SUPPORTED -> "✔ Ce téléphone propose le profil Bluetooth « HID Device » : il peut se faire passer pour une manette." to Color(0xFF4CD964)
@@ -356,7 +431,24 @@ fun HomeScreen(hid: HidController, onStart: (ControllerType) -> Unit, onDiscover
 @Composable
 fun HelpScreen() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        CardBox("Comment ça marche") {
+        CardBox("Mode « Pont USB »") {
+            Text(
+                "Le pont est une petite carte ESP32-S3 branchée en USB sur la Switch. Elle se présente à la console comme une " +
+                    "manette Pro filaire, donc la connexion ne passe pas par le Bluetooth.\n\n" +
+                    "1. Installe le firmware du pont sur la carte (voir la page de flash de la release GitHub).\n" +
+                    "2. Branche la carte sur la Switch par son port USB natif (celui marqué « USB », pas « COM ») : directement sur un port USB du dock, " +
+                    "ou sur le port USB-C de la console en mode portable avec un adaptateur USB-C mâle → USB-A femelle (OTG).\n" +
+                    "3. Sur la Switch : Paramètres de la console → « Manettes et capteurs » → active « Communication filaire de la manette Pro ».\n" +
+                    "4. Dans Joycon, appuie sur « Jouer avec le pont USB » et accepte de rejoindre le réseau « Joycon-Pont » " +
+                    "(mot de passe joyconpont). Si Android signale que ce réseau n'a pas Internet, choisis de rester connecté.\n" +
+                    "5. L'écran de manette s'affiche. En haut, l'état doit indiquer « Pont joint · Switch connectée ».\n\n" +
+                    "Secours : dans les réglages Wi-Fi du téléphone, rejoins « Joycon-Pont », puis ouvre http://192.168.4.1 dans le navigateur. " +
+                    "Une manette tactile s'affiche (boutons et sticks, sans mouvements).\n\n" +
+                    "Si le téléphone perd le Wi-Fi du pont, toutes les touches sont relâchées au bout d'une seconde.",
+                color = Color(0xFFD0D6DC),
+            )
+        }
+        CardBox("Mode Bluetooth direct : comment ça marche") {
             Text(
                 "Joycon utilise le profil Bluetooth « HID Device » d'Android (disponible depuis Android 9) pour que le téléphone " +
                     "soit vu comme une manette. Il reproduit le protocole des manettes Nintendo Switch : boutons, sticks, " +
@@ -372,7 +464,7 @@ fun HelpScreen() {
                     "• Certains téléphones (surcouches constructeur) désactivent le profil HID Device. L'accueil indique le résultat du test.\n" +
                     "• Pas de vibrations (rumble) renvoyées au téléphone, pas d'amiibo.\n" +
                     "• Les mouvements sont approximatifs : l'orientation des capteurs diffère selon la manette imitée.\n" +
-                    "• Rien n'a encore été testé sur un vrai téléphone ni sur une vraie Switch.",
+                    "• Rien n'a encore été testé sur un vrai téléphone, une vraie carte ni une vraie Switch.",
                 color = Color(0xFFD0D6DC),
             )
         }
