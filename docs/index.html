@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Joycon - Installer le pont USB</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+body{font-family:system-ui,sans-serif;background:#0e1116;color:#e6e9ec;max-width:760px;margin:auto;padding:20px;line-height:1.5}
+h1{font-size:26px} h2{font-size:20px;margin-top:28px}
+code{background:#1c222b;padding:2px 5px;border-radius:4px}
+.box{background:#161b22;border-radius:10px;padding:16px;margin:14px 0}
+a{color:#6cb6ff}
+</style>
+</head>
+<body>
+<h1>Joycon - Installer le firmware du pont USB</h1>
+<p>Cette page installe le firmware « Joycon Pont USB » sur une carte <b>ESP32-S3</b> depuis le navigateur, sans rien installer sur le PC.</p>
+
+<div class="box">
+<h2>1. Avant de commencer</h2>
+<ul>
+<li>Utilise <b>Google Chrome</b> ou <b>Microsoft Edge</b> sur un PC Windows (Firefox et Safari ne peuvent pas parler à la carte).</li>
+<li>La carte doit être une <b>ESP32-S3</b> avec <b>deux prises USB-C</b> (par exemple « ESP32-S3-DevKitC-1 »), avec au moins 4 Mo de mémoire flash.</li>
+<li>Prends un câble USB-C <b>qui transmet les données</b> (pas un câble « charge seulement »).</li>
+</ul>
+</div>
+
+<div class="box">
+<h2>2. Brancher la carte</h2>
+<ol>
+<li>Repère les deux prises de la carte : l'une est marquée <b>COM</b> (ou UART), l'autre <b>USB</b> (ou OTG).</li>
+<li>Branche le PC sur la prise <b>COM</b> pour l'installation. Si la carte n'est pas détectée, essaie l'autre prise.</li>
+<li>Si Windows ne détecte toujours pas la carte, maintiens le bouton <b>BOOT</b> de la carte, appuie puis relâche <b>RESET</b> (ou RST), puis relâche BOOT.</li>
+</ol>
+</div>
+
+<div class="box">
+<h2>3. Installer</h2>
+<p>Clique sur « Installer le pont », choisis le port de la carte (souvent « USB JTAG/serial debug unit » ou « USB-SERIAL CH340 »), puis « INSTALLER ». Coche l'effacement si on te le propose.</p>
+<esp-web-install-button manifest="manifest.json">
+  <button slot="activate" style="font-size:18px;padding:12px 20px;border-radius:8px;border:0;background:#2f81f7;color:white;cursor:pointer">Installer le pont</button>
+  <span slot="unsupported">Ton navigateur ne permet pas l'installation. Utilise Chrome ou Edge sur PC, ou la méthode manuelle ci-dessous.</span>
+  <span slot="not-allowed">La page doit être ouverte en HTTPS (ou sur http://localhost).</span>
+</esp-web-install-button>
+<p id="filewarn" style="display:none;color:#ffb454">Cette page a été ouverte comme un fichier. Le bouton ne peut pas fonctionner ainsi : sers-toi de la version en ligne indiquée dans les notes de la release, ou de la méthode manuelle.</p>
+<script>if (location.protocol === "file:") document.getElementById("filewarn").style.display = "block";</script>
+</div>
+
+<div class="box">
+<h2>4. Vérifier</h2>
+<ol>
+<li>Débranche la carte du PC.</li>
+<li>Branche-la sur la Switch par la prise <b>USB</b> (la prise native), pas la prise COM. Sur le dock : un port USB du dock avec un câble ou adaptateur USB-A. En mode portable : adaptateur USB-C mâle → USB-A femelle (OTG) sur la console.</li>
+<li>Sur ton téléphone, la liste des réseaux Wi-Fi doit montrer <b>Joycon-Pont</b> (mot de passe <code>joyconpont</code>).</li>
+<li>Dans l'appli Joycon, appuie sur « Jouer avec le pont USB ».</li>
+</ol>
+</div>
+
+<div class="box">
+<h2>Méthode manuelle (si le bouton ne marche pas)</h2>
+<p>Télécharge <a href="https://github.com/espressif/esptool/releases">esptool</a> (outil officiel d'Espressif), puis, dans le dossier où se trouve <code>Joycon-Pont-USB-ESP32S3.bin</code> :</p>
+<p><code>esptool --chip esp32s3 write-flash 0x0 Joycon-Pont-USB-ESP32S3.bin</code></p>
+<p>Le fichier contient déjà le démarrage, la table de partitions et le programme : il s'écrit à l'adresse 0x0.</p>
+</div>
+
+<p style="color:#8b949e">Outil de flash : ESP Web Tools (Espressif, Apache-2.0), chargé depuis unpkg. Rien n'a encore été testé sur une vraie carte ni sur une vraie Switch.</p>
+</body>
+</html>
